@@ -1,0 +1,529 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Kawasaki GP — 3D Bike Racing</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body { height: 100%; overflow: hidden; background: #0a0a12; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #fff; }
+    #wrap { position: relative; width: 100%; height: 100vh; }
+    #game { display: block; width: 100%; height: 100%; }
+
+    #hud { position: absolute; top: 14px; left: 14px; display: flex; gap: 12px; pointer-events: none; }
+    .stat { background: rgba(0,0,0,.45); border: 1px solid #ffffff22; padding: 8px 14px; border-radius: 10px; min-width: 96px; }
+    .stat span { display: block; font-size: .6rem; letter-spacing: 2px; color: #9aa; }
+    .stat b { font-size: 1.2rem; }
+
+    .overlay { position: absolute; inset: 0; display: none; place-items: center; background: rgba(4,5,12,.82); backdrop-filter: blur(6px); z-index: 5; }
+    .overlay.show { display: grid; }
+    .panel { text-align: center; background: linear-gradient(160deg,#161a2e,#0d1020); border: 1px solid #ffffff1a; border-radius: 18px; padding: 36px 34px; max-width: 460px; }
+    h1 { font-size: 2.4rem; background: linear-gradient(135deg,#2a9d4a,#00d4ff); -webkit-background-clip: text; background-clip: text; color: transparent; }
+    .tag { letter-spacing: 4px; text-transform: uppercase; color: #9aa; font-size: .8rem; margin: 6px 0 16px; }
+    .hint { color: #9aa; margin: 14px 0 20px; font-size: .82rem; line-height: 1.5; }
+    .cities-label { color: #9aa; font-size: .75rem; letter-spacing: 2px; text-transform: uppercase; margin-bottom: 10px; }
+    .cities { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-bottom: 22px; }
+    .citybtn { border: 1px solid #ffffff33; background: #0d1020; color: #fff; padding: 9px 12px; border-radius: 10px; cursor: pointer; font-size: .82rem; transition: all .12s; }
+    .citybtn:hover { border-color: #2a9d4a; }
+    .citybtn.active { background: linear-gradient(135deg,#2a9d4a,#00d4ff); border-color: transparent; font-weight: 700; }
+    .btn { background: linear-gradient(135deg,#2a9d4a,#00d4ff); color: #fff; border: none; padding: 14px 30px; border-radius: 12px; font-weight: 700; font-size: 1.05rem; cursor: pointer; transition: transform .12s ease, opacity .12s; }
+    .btn:hover { transform: translateY(-2px); opacity: .92; }
+  </style>
+</head>
+<body>
+  <div id="wrap">
+    <canvas id="game"></canvas>
+
+    <div id="hud">
+      <div class="stat"><span>CITY</span><b id="city">—</b></div>
+      <div class="stat"><span>DISTANCE</span><b id="dist">0 m</b></div>
+      <div class="stat"><span>SPEED</span><b id="spd">0 km/h</b></div>
+      <div class="stat"><span>BIKES PASSED</span><b id="pass">0</b></div>
+    </div>
+
+    <div id="overlay" class="overlay show">
+      <div class="panel">
+        <h1>🏍️ KAWASAKI GP</h1>
+        <p class="tag">3D Bike Racing</p>
+        <p class="hint">↑ / W accelerate &nbsp;•&nbsp; ↓ / S brake &nbsp;•&nbsp; ← → / A D steer &nbsp;•&nbsp; M mute</p>
+        <p class="cities-label">Choose your city</p>
+        <div class="cities" id="cities"></div>
+        <button id="start" class="btn big">Start Engine</button>
+        <p class="hint" style="margin-top:14px">Engine note is a synthesized inline-4 sportbike whine (Kawasaki-Ninja style).</p>
+      </div>
+    </div>
+
+    <div id="overlay-over" class="overlay">
+      <div class="panel">
+        <h1>💥 CRASHED</h1>
+        <p id="crash-stats" class="tag">You hit something.</p>
+        <button id="restart" class="btn big">Ride Again</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script>
+/* ===========================================================
+   Kawasaki GP — 3D Bike Racing (Three.js)
+   =========================================================== */
+
+if (typeof THREE === "undefined") {
+  document.body.innerHTML = "<p style='color:#fff;padding:40px'>Three.js failed to load. Connect to the internet (CDN) or host three.min.js locally.</p>";
+  throw new Error("THREE not loaded");
+}
+
+const ROAD_W = 16, HALF = ROAD_W / 2 - 1;     // player x clamp
+const MAX_SPEED = 92;                          // m/s (~330 km/h)
+const LANES = [-5, -2.5, 0, 2.5, 5];
+
+const THEMES = [
+  { name: "Neon City",    sky: 0x1a0b2e, fog: 0x2a1150, road: 0x20202c, scenery: 0x7c5cff, ground: 0x140a24, amb: 0.55 },
+  { name: "Sunset Metro", sky: 0xff7a3d, fog: 0xb8502a, road: 0x2a2320, scenery: 0xffd34d, ground: 0x6e3417, amb: 0.7 },
+  { name: "Frost Valley", sky: 0xbfe9ff, fog: 0x9fc6e0, road: 0x2b3340, scenery: 0xbfe9ff, ground: 0xdfeefc, amb: 0.85 },
+  { name: "Verdant Isle", sky: 0x0e2a17, fog: 0x1c4a2a, road: 0x222a22, scenery: 0x57c06a, ground: 0x123d1d, amb: 0.7 }
+];
+let selectedTheme = THEMES[0];
+
+let scene, camera, renderer, road, roadTex, sun, sky, playerLight;
+let player, bots = [], scenery = [], traffic = [];
+let started = false, muted = false, last = performance.now();
+let passed = 0;
+const keys = {};
+
+/* ---------------- Engine audio (Kawasaki-Ninja style) ---------------- */
+const engine = {
+  ctx: null, on: false,
+  start() {
+    if (this.ctx) { this.ctx.resume(); return; }
+    const C = new (window.AudioContext || window.webkitAudioContext)();
+    this.ctx = C;
+    this.osc1 = C.createOscillator(); this.osc1.type = "sawtooth";
+    this.osc2 = C.createOscillator(); this.osc2.type = "square";
+    this.filter = C.createBiquadFilter(); this.filter.type = "lowpass"; this.filter.frequency.value = 400;
+    this.gain = C.createGain(); this.gain.gain.value = 0;
+    // exhaust rumble (filtered noise)
+    const buf = C.createBuffer(1, C.sampleRate, C.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    this.noise = C.createBufferSource(); this.noise.buffer = buf; this.noise.loop = true;
+    this.nf = C.createBiquadFilter(); this.nf.type = "bandpass"; this.nf.frequency.value = 180; this.nf.Q.value = 0.7;
+    this.ng = C.createGain(); this.ng.gain.value = 0;
+    this.osc1.connect(this.filter); this.osc2.connect(this.filter);
+    this.filter.connect(this.gain); this.gain.connect(C.destination);
+    this.noise.connect(this.nf); this.nf.connect(this.ng); this.ng.connect(C.destination);
+    this.osc1.start(); this.osc2.start(); this.noise.start();
+    this.on = true;
+  },
+  update(speedNorm, throttle) {
+    if (!this.on) return;
+    const g = muted ? 0 : (0.05 + speedNorm * 0.07);
+    const base = 48 + speedNorm * 230 + (throttle ? 22 : 0);
+    const t = this.ctx.currentTime;
+    this.osc1.frequency.setTargetAtTime(base, t, 0.04);
+    this.osc2.frequency.setTargetAtTime(base * 1.5, t, 0.04);
+    this.filter.frequency.setTargetAtTime(320 + speedNorm * 2600, t, 0.04);
+    this.gain.gain.setTargetAtTime(g, t, 0.04);
+    this.nf.frequency.setTargetAtTime(120 + speedNorm * 420, t, 0.04);
+    this.ng.gain.setTargetAtTime(muted ? 0 : (0.025 + speedNorm * 0.05), t, 0.04);
+  }
+};
+
+/* ---------------- Bike model ---------------- */
+function makeBike(color) {
+  const g = new THREE.Group();
+  const tireMat = new THREE.MeshStandardMaterial({ color: 0x0a0a0a, roughness: 0.85, metalness: 0.1 });
+  const rimMat = new THREE.MeshStandardMaterial({ color: 0xcfd2d6, roughness: 0.25, metalness: 0.95 });
+  const bodyMat = new THREE.MeshStandardMaterial({ color, roughness: 0.35, metalness: 0.6 });
+  const darkMat = new THREE.MeshStandardMaterial({ color: 0x15171c, roughness: 0.6, metalness: 0.3 });
+
+  function wheel(z) {
+    const w = new THREE.Group();
+    const tire = new THREE.Mesh(new THREE.TorusGeometry(0.4, 0.13, 12, 22), tireMat);
+    tire.rotation.y = Math.PI / 2;
+    const rim = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.22, 14), rimMat);
+    rim.rotation.z = Math.PI / 2;
+    w.add(tire, rim); w.position.set(0, 0.4, z);
+    return w;
+  }
+  const wF = wheel(1.05), wR = wheel(-1.05);
+
+  const fork = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.95, 8), rimMat);
+  fork.position.set(0, 0.55, 0.75); fork.rotation.x = -0.5;
+  const chassis = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.28, 1.7), darkMat);
+  chassis.position.set(0, 0.55, 0);
+  const tank = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.42, 0.85), bodyMat);
+  tank.position.set(0, 0.85, 0.1);
+  const tail = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.22, 0.6), bodyMat);
+  tail.position.set(0, 0.78, -0.7);
+  const wind = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.34, 0.06),
+    new THREE.MeshStandardMaterial({ color: 0x9fd8ff, roughness: 0.1, metalness: 0.1, transparent: true, opacity: 0.45 }));
+  wind.position.set(0, 1.05, 0.55); wind.rotation.x = -0.4;
+  const seat = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.12, 0.7), darkMat);
+  seat.position.set(0, 0.78, -0.25);
+  const exh = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 1.1, 10), rimMat);
+  exh.rotation.x = Math.PI / 2; exh.position.set(0.18, 0.42, -0.2);
+
+  const riderMat = new THREE.MeshStandardMaterial({ color: 0x202329, roughness: 0.7 });
+  const torso = new THREE.Mesh(THREE.CapsuleGeometry ? new THREE.CapsuleGeometry(0.2, 0.5, 4, 8) : new THREE.CylinderGeometry(0.2, 0.2, 0.8, 8), riderMat);
+  torso.position.set(0, 1.15, -0.15); torso.rotation.x = 0.5;
+  const helmet = new THREE.Mesh(new THREE.SphereGeometry(0.17, 16, 12),
+    new THREE.MeshStandardMaterial({ color, roughness: 0.3, metalness: 0.4 }));
+  helmet.position.set(0, 1.45, 0.15);
+  const head = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.2, 0.1),
+    new THREE.MeshStandardMaterial({ color: 0xfff3b0, emissive: 0xfff3b0, emissiveIntensity: 1.4 }));
+  head.position.set(0, 0.85, 1.15);
+
+  g.add(wF, wR, fork, chassis, tank, tail, wind, seat, exh, torso, helmet, head);
+  g.userData.wheels = [wF, wR];
+  g.traverse(o => { if (o.isMesh) o.castShadow = true; });
+  return g;
+}
+
+/* ---------------- Car (traffic) model ---------------- */
+function makeCar(color) {
+  const g = new THREE.Group();
+  const bodyMat = new THREE.MeshStandardMaterial({ color, roughness: 0.35, metalness: 0.6 });
+  const glassMat = new THREE.MeshStandardMaterial({ color: 0x10141c, roughness: 0.1, metalness: 0.2, transparent: true, opacity: 0.55 });
+  const tireMat = new THREE.MeshStandardMaterial({ color: 0x0a0a0a, roughness: 0.85 });
+  const rimMat = new THREE.MeshStandardMaterial({ color: 0xcfd2d6, roughness: 0.25, metalness: 0.9 });
+
+  const lower = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.55, 3.8), bodyMat);
+  lower.position.y = 0.55;
+  const upper = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.5, 2.0), bodyMat);
+  upper.position.set(0, 1.0, -0.2);
+  const glass = new THREE.Mesh(new THREE.BoxGeometry(1.42, 0.44, 1.9), glassMat);
+  glass.position.set(0, 1.02, -0.2);
+
+  function wheel(x, z) {
+    const w = new THREE.Group();
+    const t = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.36, 0.3, 14), tireMat);
+    t.rotation.z = Math.PI / 2;
+    const r = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 0.32, 10), rimMat);
+    r.rotation.z = Math.PI / 2;
+    w.add(t, r); w.position.set(x, 0.36, z); return w;
+  }
+  const w1 = wheel(0.85, 1.25), w2 = wheel(-0.85, 1.25), w3 = wheel(0.85, -1.25), w4 = wheel(-0.85, -1.25);
+
+  const hl = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.18, 0.08),
+    new THREE.MeshStandardMaterial({ color: 0xfff3b0, emissive: 0xfff3b0, emissiveIntensity: 1.2 }));
+  hl.position.set(0, 0.6, 1.9);
+  const tl = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.16, 0.08),
+    new THREE.MeshStandardMaterial({ color: 0xff2222, emissive: 0xff2222, emissiveIntensity: 1.0 }));
+  tl.position.set(0, 0.62, -1.9);
+
+  g.add(lower, upper, glass, w1, w2, w3, w4, hl, tl);
+  g.userData.wheels = [w1, w2, w3, w4];
+  g.traverse(o => { if (o.isMesh) o.castShadow = true; });
+  return g;
+}
+
+/* ---------------- Road texture ---------------- */
+function roadTexture() {
+  const c = document.createElement("canvas"); c.width = 128; c.height = 256;
+  const x = c.getContext("2d");
+  x.fillStyle = "#26262c"; x.fillRect(0, 0, 128, 256);
+  x.fillStyle = "#ffffff"; x.fillRect(5, 0, 4, 256); x.fillRect(119, 0, 4, 256);
+  x.fillStyle = "#ffd34d"; for (let y = 0; y < 256; y += 64) x.fillRect(61, y, 6, 34);
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  return t;
+}
+
+function makeEnvTexture(theme) {
+  const c = document.createElement("canvas"); c.width = 512; c.height = 256;
+  const x = c.getContext("2d");
+  const top = new THREE.Color(theme.sky).lerp(new THREE.Color(0xffffff), 0.5);
+  const g = x.createLinearGradient(0, 0, 0, 256);
+  g.addColorStop(0, "#" + top.getHexString());
+  g.addColorStop(0.6, "#" + new THREE.Color(theme.sky).getHexString());
+  g.addColorStop(1, "#" + new THREE.Color(theme.fog).getHexString());
+  x.fillStyle = g; x.fillRect(0, 0, 512, 256);
+  const sg = x.createRadialGradient(370, 55, 4, 370, 55, 80);
+  sg.addColorStop(0, "rgba(255,250,225,0.95)");
+  sg.addColorStop(1, "rgba(255,250,225,0)");
+  x.fillStyle = sg; x.fillRect(0, 0, 512, 256);
+  const t = new THREE.CanvasTexture(c);
+  t.mapping = THREE.EquirectangularReflectionMapping;
+  return t;
+}
+
+function groundTexture(theme) {
+  const c = document.createElement("canvas"); c.width = 256; c.height = 256;
+  const x = c.getContext("2d");
+  x.fillStyle = "#" + new THREE.Color(theme.ground).getHexString(); x.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 1400; i++) {
+    const col = new THREE.Color(theme.ground).offsetHSL(0, 0, Math.random() * 0.22 - 0.11);
+    x.fillStyle = "#" + col.getHexString();
+    x.fillRect(Math.random() * 256, Math.random() * 256, 2, 2);
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(40, 40);
+  t.encoding = THREE.sRGBEncoding;
+  return t;
+}
+
+function skyTexture(theme) {
+  const c = document.createElement("canvas"); c.width = 16; c.height = 256;
+  const x = c.getContext("2d");
+  const top = new THREE.Color(theme.sky).lerp(new THREE.Color(0xffffff), 0.4);
+  const g = x.createLinearGradient(0, 0, 0, 256);
+  g.addColorStop(0, "#" + top.getHexString());
+  g.addColorStop(1, "#" + new THREE.Color(theme.fog).getHexString());
+  x.fillStyle = g; x.fillRect(0, 0, 16, 256);
+  const t = new THREE.CanvasTexture(c);
+  t.encoding = THREE.sRGBEncoding;
+  return t;
+}
+
+/* ---------------- Setup ---------------- */
+function init() {
+  const canvas = document.getElementById("game");
+  renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.outputEncoding = THREE.sRGBEncoding;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.05;
+
+  scene = new THREE.Scene();
+  scene.background = new THREE.Color(selectedTheme.sky);
+  scene.fog = new THREE.Fog(selectedTheme.fog, 70, 420);
+
+  // environment reflections (big realism boost)
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const envTex = makeEnvTexture(selectedTheme);
+  scene.environment = pmrem.fromEquirectangular(envTex).texture;
+  envTex.dispose(); pmrem.dispose();
+
+  camera = new THREE.PerspectiveCamera(72, window.innerWidth / window.innerHeight, 0.1, 1000);
+  camera.position.set(0, 4, -7);
+
+  scene.add(new THREE.HemisphereLight(selectedTheme.sky, selectedTheme.ground, 0.6));
+  sun = new THREE.DirectionalLight(0xffffff, 1.0);
+  sun.position.set(6, 16, 8);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(1024, 1024);
+  sun.shadow.camera.near = 1; sun.shadow.camera.far = 160;
+  sun.shadow.camera.left = -45; sun.shadow.camera.right = 45;
+  sun.shadow.camera.top = 45; sun.shadow.camera.bottom = -45;
+  sun.shadow.bias = -0.0005;
+  scene.add(sun);
+  scene.add(sun.target);
+
+  // gradient skydome
+  sky = new THREE.Mesh(
+    new THREE.SphereGeometry(600, 32, 16),
+    new THREE.MeshBasicMaterial({ map: skyTexture(selectedTheme), side: THREE.BackSide, fog: false, depthWrite: false })
+  );
+  scene.add(sky);
+
+  playerLight = new THREE.PointLight(0xfff0c0, 0.7, 45);
+  scene.add(playerLight);
+
+  // side ground planes (theme-colored, textured)
+  const groundMat = new THREE.MeshStandardMaterial({ map: groundTexture(selectedTheme), roughness: 1 });
+  for (const side of [-1, 1]) {
+    const gnd = new THREE.Mesh(new THREE.PlaneGeometry(400, 4000), groundMat);
+    gnd.rotation.x = -Math.PI / 2;
+    gnd.position.set(side * (HALF + 200), -0.05, 1800);
+    gnd.receiveShadow = true;
+    scene.add(gnd);
+  }
+
+  roadTex = roadTexture();
+  roadTex.encoding = THREE.sRGBEncoding;
+  roadTex.repeat.set(ROAD_W / 8, 4000 / 16);
+  road = new THREE.Mesh(
+    new THREE.PlaneGeometry(ROAD_W, 4000),
+    new THREE.MeshStandardMaterial({ map: roadTex, color: selectedTheme.road, roughness: 0.95 })
+  );
+  road.rotation.x = -Math.PI / 2;
+  road.receiveShadow = true;
+  scene.add(road);
+
+  // player
+  player = { mesh: makeBike(0x2a9d4a), x: 0, z: 0, speed: 0, lean: 0 };
+  scene.add(player.mesh);
+
+  // bots (racer opponents)
+  const botColors = [0xff4d4d, 0x44aaff, 0xffaa00, 0xaa55ff, 0xffffff, 0x00d4ff];
+  for (let i = 0; i < 6; i++) {
+    const mesh = makeBike(botColors[i % botColors.length]);
+    const b = { mesh, speed: 55 + Math.random() * 34, x: LANES[Math.floor(Math.random() * LANES.length)], z: 25 + i * 22 + Math.random() * 20 };
+    scene.add(mesh); bots.push(b);
+  }
+
+  // traffic cars
+  const carColors = [0xdddddd, 0x3355cc, 0xcc3333, 0x22aa66, 0xeeaa22, 0x8822cc, 0x444444];
+  for (let i = 0; i < 9; i++) {
+    const mesh = makeCar(carColors[i % carColors.length]);
+    const c = { mesh, speed: 28 + Math.random() * 42, x: LANES[Math.floor(Math.random() * LANES.length)], z: 30 + i * 26 + Math.random() * 20 };
+    scene.add(mesh); traffic.push(c);
+  }
+
+  // scenery (side posts) for speed sensation
+  const SEG = 40, N = 26, span = SEG * N;
+  for (let i = 0; i < N; i++) {
+    for (const side of [-1, 1]) {
+      const post = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.3, 0.3, 5, 8),
+        new THREE.MeshStandardMaterial({ color: selectedTheme.scenery })
+      );
+      const z = i * SEG - 20;
+      post.position.set(side * (HALF + 2.5 + Math.random() * 4), 2.5, z);
+      post.userData.span = span;
+      post.castShadow = true; post.receiveShadow = true;
+      scene.add(post); scenery.push(post);
+    }
+  }
+
+  window.addEventListener("resize", () => {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+  });
+  function setKey(e, down) {
+    const k = e.key.toLowerCase();
+    const code = e.code;
+    if (k === "arrowup" || k === "w" || code === "KeyW") keys.up = down;
+    if (k === "arrowdown" || k === "s" || code === "KeyS") keys.down = down;
+    if (k === "arrowleft" || k === "a" || code === "KeyA") keys.left = down;
+    if (k === "arrowright" || k === "d" || code === "KeyD") keys.right = down;
+    if (k === "m") muted = !muted;
+    if (k === " " || k.startsWith("arrow")) e.preventDefault();
+  }
+  window.addEventListener("keydown", e => setKey(e, true));
+  window.addEventListener("keyup", e => setKey(e, false));
+
+  document.getElementById("start").onclick = (e) => {
+    document.getElementById("overlay").classList.remove("show");
+    if (e && e.target) e.target.blur();
+    engine.start();
+    started = true;
+    last = performance.now();
+  };
+
+  document.getElementById("restart").onclick = (e) => {
+    document.getElementById("overlay-over").classList.remove("show");
+    if (e && e.target) e.target.blur();
+    resetRun();
+    started = true; last = performance.now();
+  };
+
+  animate();
+}
+
+/* ---------------- Update ---------------- */
+function update(dt) {
+  const p = player;
+  const accel = keys.up;
+  const brake = keys.down;
+  const left = keys.left;
+  const right = keys.right;
+
+  if (accel) p.speed += 34 * dt;
+  else if (brake) p.speed -= 55 * dt;
+  else p.speed -= 9 * dt;
+  p.speed = Math.max(0, Math.min(MAX_SPEED, p.speed));
+
+  const steer = (right ? 1 : 0) - (left ? 1 : 0);
+  p.x += steer * 11 * dt;
+  p.x = Math.max(-HALF, Math.min(HALF, p.x));
+  p.lean += ((steer * 0.35) - p.lean) * 0.15;
+
+  p.z += p.speed * dt;
+
+  p.mesh.position.set(p.x, 0, p.z);
+  p.mesh.rotation.z = -p.lean;
+  p.mesh.rotation.y = steer * 0.08;
+  p.mesh.userData.wheels.forEach(w => w.rotation.x -= p.speed * dt * 1.5);
+
+  // bots
+  for (const b of bots) {
+    b.speed += (Math.random() - 0.5) * 6 * dt;
+    b.speed = Math.max(40, Math.min(MAX_SPEED * 0.95, b.speed));
+    b.z += b.speed * dt;
+    if (b.z < p.z - 45) {            // player overtook it -> recycle ahead
+      b.z = p.z + 70 + Math.random() * 90;
+      b.x = LANES[Math.floor(Math.random() * LANES.length)];
+      passed++;
+    }
+    // collision -> crash
+    if (Math.abs(b.x - p.x) < 1.1 && Math.abs(b.z - p.z) < 2.4) return gameOver();
+    b.mesh.position.set(b.x, 0, b.z);
+    b.mesh.userData.wheels.forEach(w => w.rotation.x -= b.speed * dt * 1.5);
+  }
+
+  // traffic cars
+  for (const c of traffic) {
+    c.speed += (Math.random() - 0.5) * 4 * dt;
+    c.speed = Math.max(20, Math.min(MAX_SPEED * 0.8, c.speed));
+    c.z += c.speed * dt;
+    if (c.z < p.z - 50) { c.z = p.z + 80 + Math.random() * 90; c.x = LANES[Math.floor(Math.random() * LANES.length)]; }
+    if (Math.abs(c.x - p.x) < 1.3 && Math.abs(c.z - p.z) < 3.0) return gameOver();
+    c.mesh.position.set(c.x, 0, c.z);
+  }
+
+  // road scroll
+  road.position.z = p.z + 1800;
+  roadTex.offset.y = (p.z / 16) % 1;
+
+  // scenery recycle
+  const behind = p.z - 30;
+  for (const s of scenery) {
+    if (s.position.z < behind) s.position.z += s.userData.span;
+  }
+
+  // camera
+  camera.position.x += (p.x * 0.5 - camera.position.x) * 0.1;
+  camera.position.z = p.z - 7;
+  camera.position.y = 4;
+  camera.lookAt(p.x * 0.3, 1.4, p.z + 22);
+
+  // sun + player light follow (for shadows)
+  sun.position.set(p.x + 6, 16, p.z + 8);
+  sun.target.position.set(p.x, 0, p.z + 10);
+  sun.target.updateMatrixWorld();
+  playerLight.position.set(p.x, 2.2, p.z + 1);
+
+  // audio + HUD
+  engine.update(p.speed / MAX_SPEED, !!accel);
+  document.getElementById("city").textContent = selectedTheme.name;
+  document.getElementById("dist").textContent = Math.floor(p.z) + " m";
+  document.getElementById("spd").textContent = Math.round(p.speed * 3.6) + " km/h";
+  document.getElementById("pass").textContent = passed;
+}
+
+function animate() {
+  requestAnimationFrame(animate);
+  if (started) {
+    const now = performance.now();
+    let dt = (now - last) / 1000; last = now;
+    if (dt > 0.05) dt = 0.05;
+    update(dt);
+  }
+  renderer.render(scene, camera);
+}
+
+function gameOver() {
+  started = false;
+  engine.update(0, false);
+  document.getElementById("crash-stats").textContent =
+    "Distance " + Math.floor(player.z) + " m  •  " + passed + " bikes passed";
+  document.getElementById("overlay-over").classList.add("show");
+}
+
+function resetRun() {
+  player.x = 0; player.z = 0; player.speed = 0; player.lean = 0;
+  passed = 0;
+  bots.forEach((b, i) => { b.z = 25 + i * 22 + Math.random() * 20; b.x = LANES[Math.floor(Math.random() * LANES.length)]; b.speed = 55 + Math.random() * 34; });
+  traffic.forEach((c, i) => { c.z = 30 + i * 26 + Math.random() * 20; c.x = LANES[Math.floor(Math.random() * LANES.length)]; c.speed = 28 + Math.random() * 42; });
+}
+
+init();
+  </script>
+</body>
+</html>
